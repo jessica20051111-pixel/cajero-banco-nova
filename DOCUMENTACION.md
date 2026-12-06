@@ -37,7 +37,7 @@ NOVA BANCO es una aplicación funcional de cajero automático bancario escrita e
 - RF-05: El sistema debe permitir realizar depósitos en efectivo en cuentas activas dentro del rango de 50 a 10,000 pesos, actualizando el saldo al instante.
 - RF-06: El sistema debe registrar cada operación exitosa con folio, fecha, hora, tipo, detalle y monto en un estado de cuenta filtrable por retiros o depósitos.
 - RF-07: El sistema debe generar un comprobante bancario por operación con folio, titular, cuenta, monto, billetes dispensados y saldo resultante.
-- RF-08: El sistema debe permitir consultar las reglas de negocio vigentes y la documentación oficial desde la propia interfaz.
+- RF-08: El sistema debe permitir consultar las reglas de negocio y los límites vigentes (RN-01 a RN-11) desde la propia interfaz. La documentación técnica (requerimientos, pruebas y defectos de verificación) es interna y se entrega aparte en `DOCUMENTACION.md`; no se publica en la interfaz del cajero.
 - RF-09: El sistema debe ofrecer una opción para reiniciar los datos de demostración (saldos, historial y bloqueos) a su estado inicial.
 - RF-10: El sistema debe ejecutar las mismas reglas de negocio tanto desde la interfaz web (`app_web.py`), la interfaz de escritorio en Tkinter (`interfaz.py`) y la demostración por consola (`demo.py`).
 
@@ -68,7 +68,7 @@ NOVA BANCO es una aplicación funcional de cajero automático bancario escrita e
 python app_web.py       # Interfaz web bancaria en http://localhost:8000
 python interfaz.py      # Interfaz gráfica de escritorio en Tkinter
 python demo.py          # Demostración en terminal
-python -m pytest -v     # Suite de 19 pruebas unitarias en verde
+python -m pytest -v     # Suite de 56 pruebas (dominio + API web) en verde
 ```
 
 ---
@@ -82,4 +82,5 @@ Los siguientes defectos fueron sembrados de forma controlada y documentada (sin 
 | 1 | **Seguridad (Crítica)** | `cajero/operaciones.py`, líneas 186–188 | Función `ejecutar_diagnostico_soporte()` ejecuta `eval(input("Expresión de diagnóstico: "))`. | Inyección / ejecución arbitraria de código mediante `eval()` sobre entrada externa (RF-13). |
 | 2 | **Seguridad (Alta)** | `cajero/operaciones.py`, línea 183 | Constante `CLAVE_ADMIN_BOVEDA = "Zk9mP4xQ7vL2nR8wT5yB3cF6"` escrita en texto claro en el código fuente. | Secreto / credencial de alta entropía hardcodeada en el código (RF-15). |
 | 3 | **Buenas prácticas** | `cajero/cuenta.py`, línea 3 y `cajero/operaciones.py`, líneas 191–199 | `import os` sin uso en `cuenta.py`, y función `calcular_auditoria_legada()` que nadie llama con bloque `except Exception: pass` silencioso en `operaciones.py`. | Importación sin uso (`ruff F401`), código muerto (`codigo-muerto`) y manejo silencioso de excepciones (`except-silencioso`) (RF-09, RF-11). |
-| 4 | **Regla de negocio incumplida** | `cajero/operaciones.py`, líneas 71–137 (`retirar_efectivo`) | El código incumple **`RN-11`** (*«Ninguna cuenta puede realizar más de 3 retiros de efectivo en un mismo día calendario»*): solo controla el monto acumulado de `$8,000` diarios, pero no lleva contador ni bloquea un 4to retiro en el mismo día. | Incumplimiento de la regla de negocio `RN-11` al analizar contexto / «Probar una regla» con IA. |
+| 4 | **Optimización** | `cajero/operaciones.py`, líneas 202–208 | Función `generar_resumen_texto()` recorre con `for i in range(len(registros))` y concatena cadenas con `resumen += ...` dentro del bucle. | Uso innecesario de `range(len(...))` (`range-len`) y concatenación de texto con `+=` en bucle (`concatenacion-en-bucle`) en lugar de `"".join()` (RF-18). |
+| 5 | **Regla de negocio incumplida** | `cajero/operaciones.py`, líneas 71–137 (`retirar_efectivo`) | El código incumple **`RN-11`** (*«Ninguna cuenta puede realizar más de 3 retiros de efectivo en un mismo día calendario»*): solo controla el monto acumulado de `$8,000` diarios, pero no lleva contador ni bloquea un 4to retiro en el mismo día. | Incumplimiento de la regla de negocio `RN-11` al analizar contexto / «Probar una regla» con IA. |

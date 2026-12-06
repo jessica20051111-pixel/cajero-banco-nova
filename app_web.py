@@ -15,8 +15,8 @@ from datetime import date, datetime
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+import math
 import os
-from pathlib import Path
 import random
 import threading
 from typing import Any, Dict, List
@@ -41,9 +41,6 @@ META_CUENTAS = {
     num: {"tarjeta": tarjeta, "producto": prod, "nip_demo": nip}
     for num, _tit, nip, _sal, tarjeta, prod in CUENTAS_DEMO
 }
-
-DOC_PATH = Path(__file__).parent / "DOCUMENTACION.md"
-
 
 def _nuevo_cajero() -> CajeroAutomatico:
     cajero = CajeroAutomatico(saldo_cajero=50000.0)
@@ -127,10 +124,24 @@ def _estado_cuenta(numero_cuenta: str) -> Dict[str, Any]:
     }
 
 
-def _leer_documentacion() -> str:
-    if DOC_PATH.exists():
-        return DOC_PATH.read_text(encoding="utf-8")
-    return "Documentación no encontrada."
+def _parsear_monto(valor: Any) -> float:
+    """Convierte el monto recibido por la API a float finito o lanza ValueError en español."""
+    if isinstance(valor, bool) or valor is None:
+        raise ValueError("Ingresa un monto numérico válido.")
+    try:
+        monto = float(valor)
+    except (TypeError, ValueError):
+        raise ValueError("Ingresa un monto numérico válido.") from None
+    if not math.isfinite(monto):
+        raise ValueError("Ingresa un monto numérico válido.")
+    return monto
+
+
+def _mensaje_error(exc: Exception) -> str:
+    """Texto limpio de una excepción (KeyError agrega comillas extra a su mensaje)."""
+    if isinstance(exc, KeyError) and exc.args:
+        return str(exc.args[0])
+    return str(exc)
 
 
 HTML_APP = r"""<!DOCTYPE html>
@@ -698,16 +709,18 @@ HTML_APP = r"""<!DOCTYPE html>
     }
     .rule-item h4 { font-size: 0.9rem; color: var(--navy-900); margin-bottom: 4px; }
     .rule-item p { font-size: 0.83rem; color: var(--ink-2); line-height: 1.45; }
-    .doc-pre {
-      background: #f8fafd;
-      border: 1px solid var(--border);
-      border-radius: 12px;
-      padding: 16px;
-      white-space: pre-wrap;
-      font-family: 'Segoe UI', sans-serif;
-      font-size: 0.88rem;
-      line-height: 1.6;
-      color: var(--ink);
+    .rule-group { font-size: 0.78rem; text-transform: uppercase; letter-spacing: 0.06em; color: var(--ink-3); font-weight: 800; margin: 6px 0 10px; }
+    .rule-item .rn {
+      display: inline-block;
+      font-family: 'Consolas', monospace;
+      font-size: 0.7rem;
+      font-weight: 800;
+      color: var(--blue-700);
+      background: #e3effa;
+      border-radius: 6px;
+      padding: 2px 7px;
+      margin-right: 6px;
+      vertical-align: 1px;
     }
 
     /* MODAL RECEIPT */
@@ -730,12 +743,25 @@ HTML_APP = r"""<!DOCTYPE html>
       border-top: 6px solid var(--navy-900);
     }
     .rc-head { text-align: center; border-bottom: 1px dashed var(--border-strong); padding-bottom: 14px; margin-bottom: 14px; }
-    .rc-row { display: flex; justify-content: space-between; font-size: 0.86rem; padding: 6px 0; border-bottom: 1px solid #f1f5f9; }
+    .rc-row { display: flex; justify-content: space-between; gap: 14px; font-size: 0.86rem; padding: 6px 0; border-bottom: 1px solid #f1f5f9; }
     .rc-row span:first-child { color: var(--ink-2); }
-    .rc-row span:last-child { font-weight: 700; color: var(--ink); font-family: 'Consolas', monospace; }
+    .rc-row span:last-child { font-weight: 700; color: var(--ink); font-family: 'Consolas', monospace; text-align: right; }
+    .rc-status { text-align: center; font-size: 0.78rem; font-weight: 800; letter-spacing: 0.08em; color: var(--green); background: var(--green-bg); border-radius: 8px; padding: 6px; margin-bottom: 10px; }
+    .rc-total { border-top: 1px dashed var(--border-strong); margin-top: 8px; padding-top: 10px; border-bottom: none; font-size: 1rem; }
+    .rc-foot { text-align: center; font-size: 0.72rem; color: var(--ink-3); margin-top: 14px; line-height: 1.5; }
 
     /* TOAST */
-    .toast-wrap { position: fixed; top: 80px; right: 22px; z-index: 60; display: flex; flex-direction: column; gap: 8px; }
+    .toast-wrap { position: fixed; bottom: 22px; right: 22px; z-index: 60; display: flex; flex-direction: column; gap: 8px; pointer-events: none; }
+    @media (max-width: 720px) {
+      .toast-wrap { left: 16px; right: 16px; bottom: 16px; }
+      .toast { max-width: none; }
+      .topbar { padding: 0 14px; height: 60px; }
+      .brand { font-size: 0.92rem; gap: 9px; }
+      .brand-name { white-space: nowrap; }
+      .brand-sub { display: none; }
+      .top-meta { gap: 8px; }
+      .btn-top { padding: 6px 9px; font-size: 0.72rem; white-space: nowrap; }
+    }
     .toast {
       background: var(--navy-900);
       color: #fff;
@@ -752,9 +778,14 @@ HTML_APP = r"""<!DOCTYPE html>
 
     .hidden { display: none !important; }
     @media print {
-      .topbar, .shell, .login-hero, .no-print { display: none !important; }
-      .modal-backdrop { position: static; background: #fff; padding: 0; }
-      .receipt-paper { box-shadow: none; border: 1px solid #ccc; }
+      @page { margin: 12mm; }
+      /* Solo se imprime el comprobante: todo lo demás se oculta */
+      body > *:not(#modalReceipt) { display: none !important; }
+      body { background: #fff; }
+      #modalReceipt { position: static; display: block; background: #fff; padding: 0; }
+      .receipt-paper { box-shadow: none; border: 1px solid #999; border-top: 6px solid #072146; max-width: 380px; margin: 0 auto; }
+      .no-print { display: none !important; }
+      * { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
     }
   </style>
 </head>
@@ -763,7 +794,7 @@ HTML_APP = r"""<!DOCTYPE html>
     <div class="brand">
       <div class="brand-mark">N</div>
       <div>
-        NOVA BANCO
+        <span class="brand-name">NOVA BANCO</span>
         <span class="brand-sub">Banca Digital &amp; Red de Cajeros · Suc. Reforma #0412</span>
       </div>
     </div>
@@ -808,6 +839,7 @@ HTML_APP = r"""<!DOCTYPE html>
         <!-- CUENTAS DE DEMOSTRACIÓN -->
         <div class="demo-strip">
           <h3>Tarjetas disponibles para demostración</h3>
+          <p style="font-size:0.76rem; color:var(--ink-3); margin:-4px 0 10px;">Solo para esta demo se muestra el NIP; en un cajero real nunca se muestra.</p>
           <div id="listaCuentasDemo"></div>
         </div>
       </div>
@@ -872,9 +904,9 @@ HTML_APP = r"""<!DOCTYPE html>
 
       <button id="nav-resumen" class="nav-btn active" onclick="cambiarTab('resumen')">🏦 Resumen y Operaciones</button>
       <button id="nav-movs" class="nav-btn" onclick="cambiarTab('movs')">📄 Estado de Cuenta</button>
-      <button id="nav-reglas" class="nav-btn" onclick="cambiarTab('reglas')">📘 Reglas y Documentación</button>
+      <button id="nav-reglas" class="nav-btn" onclick="cambiarTab('reglas')">📘 Reglas y límites</button>
       <hr style="border:none; border-top:1px solid var(--border); margin:12px 0;" />
-      <button class="nav-btn" onclick="abrirUltimoComprobante()">🧾 Imprimir comprobante</button>
+      <button class="nav-btn" onclick="abrirUltimoComprobante()">🧾 Comprobante</button>
       <button class="nav-btn" style="color:var(--red);" onclick="cerrarSesion()">🚪 Retirar tarjeta / Salir</button>
     </aside>
 
@@ -987,19 +1019,34 @@ HTML_APP = r"""<!DOCTYPE html>
         </div>
       </div>
 
-      <!-- TAB 3: REGLAS Y DOCUMENTACIÓN -->
+      <!-- TAB 3: REGLAS Y LÍMITES -->
       <div id="tab-reglas" class="hidden">
         <div class="surface-card">
-          <h2>Reglas de negocio y límites vigentes</h2>
-          <p class="desc">Políticas oficiales del cajero automático validadas por el motor en Python.</p>
+          <h2>Reglas y límites vigentes</h2>
+          <p class="desc">Condiciones de operación del cajero automático NOVA BANCO.</p>
+
+          <div class="rule-group">Retiros de efectivo</div>
           <div class="rules-cards">
-            <div class="rule-item"><h4>Retiros y denominaciones</h4><p>Mínimo $100 MXN y únicamente múltiplos de $100. Dispensación óptima con billetes de $500, $200 y $100.</p></div>
-            <div class="rule-item"><h4>Límites de seguridad</h4><p>Máximo $5,000 por operación individual y hasta $8,000 acumulados por día en la misma cuenta. Sin sobregiro.</p></div>
-            <div class="rule-item"><h4>Protección de NIP</h4><p>Tras 3 intentos fallidos consecutivos de NIP, la cuenta se bloquea preventivamente. Un acceso válido reinicia el contador.</p></div>
-            <div class="rule-item"><h4>Depósitos en efectivo</h4><p>Permitidos únicamente en cuentas activas, desde $50 hasta $10,000 por operación.</p></div>
+            <div class="rule-item"><h4><span class="rn">RN-01</span>Monto mínimo</h4><p>El retiro mínimo es de $100 MXN.</p></div>
+            <div class="rule-item"><h4><span class="rn">RN-02</span>Billetes disponibles</h4><p>Solo múltiplos de $100: el cajero entrega billetes de $500, $200 y $100.</p></div>
+            <div class="rule-item"><h4><span class="rn">RN-03</span>Máximo por operación</h4><p>Hasta $5,000 en un solo retiro.</p></div>
+            <div class="rule-item"><h4><span class="rn">RN-04</span>Límite diario</h4><p>Hasta $8,000 acumulados por día calendario en la misma cuenta.</p></div>
+            <div class="rule-item"><h4><span class="rn">RN-05</span>Sin sobregiro</h4><p>Si tu saldo es menor al monto solicitado, el retiro se cancela.</p></div>
+            <div class="rule-item"><h4><span class="rn">RN-11</span>Retiros por día</h4><p>Máximo 3 retiros de efectivo por día calendario en cada cuenta.</p></div>
           </div>
-          <h2 style="margin-top:8px; margin-bottom:10px;">Documento oficial (DOCUMENTACION.md)</h2>
-          <div id="docBox" class="doc-pre">Cargando documentación...</div>
+
+          <div class="rule-group">Seguridad</div>
+          <div class="rules-cards">
+            <div class="rule-item"><h4><span class="rn">RN-06</span>Bloqueo por NIP</h4><p>Con 3 NIP incorrectos consecutivos, la cuenta se bloquea de forma preventiva.</p></div>
+            <div class="rule-item"><h4><span class="rn">RN-07</span>Contador de intentos</h4><p>Al ingresar el NIP correcto, el contador de intentos fallidos vuelve a cero.</p></div>
+            <div class="rule-item"><h4><span class="rn">RN-10</span>Cuenta bloqueada</h4><p>Una cuenta bloqueada no puede realizar retiros ni recibir depósitos.</p></div>
+          </div>
+
+          <div class="rule-group">Depósitos en efectivo</div>
+          <div class="rules-cards" style="margin-bottom:0;">
+            <div class="rule-item"><h4><span class="rn">RN-08</span>Depósito mínimo</h4><p>El depósito mínimo es de $50 MXN.</p></div>
+            <div class="rule-item"><h4><span class="rn">RN-09</span>Depósito máximo</h4><p>Hasta $10,000 en efectivo por operación.</p></div>
+          </div>
         </div>
       </div>
     </div>
@@ -1014,8 +1061,9 @@ HTML_APP = r"""<!DOCTYPE html>
         <div style="font-size:0.72rem; color:var(--ink-3);">Sucursal Reforma #0412 · CDMX</div>
       </div>
       <div id="rcBody"></div>
+      <div class="rc-foot">Conserva este comprobante.<br>Para aclaraciones presenta el folio de la operación.</div>
       <div class="no-print" style="display:flex; gap:10px; margin-top:18px;">
-        <button class="btn-primary" onclick="window.print()">Imprimir / Guardar PDF</button>
+        <button class="btn-primary" onclick="window.print()">🖨 Imprimir / Guardar PDF</button>
         <button class="btn-outline" onclick="cerrarComprobante()">Cerrar</button>
       </div>
     </div>
@@ -1042,14 +1090,21 @@ HTML_APP = r"""<!DOCTYPE html>
       div.className = 'toast ' + tipo;
       div.textContent = texto;
       wrap.appendChild(div);
+      while (wrap.children.length > 3) wrap.firstChild.remove();
       setTimeout(() => div.remove(), 3800);
     }
 
+    const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
     async function api(url, body = null) {
       const opts = body ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : {};
-      const res = await fetch(url, opts);
-      const data = await res.json();
-      return { ok: res.ok, data };
+      try {
+        const res = await fetch(url, opts);
+        const data = await res.json();
+        return { ok: res.ok, data };
+      } catch (e) {
+        return { ok: false, data: { error: 'No fue posible comunicarse con el cajero. Intenta de nuevo.' } };
+      }
     }
 
     function syncNip(val) {
@@ -1101,12 +1156,12 @@ HTML_APP = r"""<!DOCTYPE html>
       const cont = document.getElementById('listaCuentasDemo');
       const actual = document.getElementById('inpCuenta').value.trim();
       cont.innerHTML = cuentasCache.map(c => `
-        <div class="acct-row ${c.numero_cuenta === actual ? 'active' : ''}" data-num="${c.numero_cuenta}" onclick="seleccionarCuenta('${c.numero_cuenta}')">
+        <div class="acct-row ${c.numero_cuenta === actual ? 'active' : ''}" data-num="${esc(c.numero_cuenta)}" onclick="seleccionarCuenta('${esc(c.numero_cuenta)}')">
           <div>
-            <div class="acct-name">${c.titular}</div>
-            <div class="acct-sub">Cuenta ${c.numero_cuenta} · NIP ${c.nip_demo} · ${fmt(c.saldo)}</div>
+            <div class="acct-name">${esc(c.titular)}</div>
+            <div class="acct-sub">Cuenta ${esc(c.numero_cuenta)} · NIP ${esc(c.nip_demo)} · ${fmt(c.saldo)}</div>
           </div>
-          <span class="status-tag ${c.estado === 'activa' ? 'ok' : 'bad'}">${c.estado}</span>
+          <span class="status-tag ${c.estado === 'activa' ? 'ok' : 'bad'}">${esc(c.estado)}</span>
         </div>
       `).join('');
       actualizarTarjetaPreview();
@@ -1138,6 +1193,15 @@ HTML_APP = r"""<!DOCTYPE html>
     async function iniciarSesion() {
       const numero_cuenta = document.getElementById('inpCuenta').value.trim();
       const nip = document.getElementById('inpNip').value.trim();
+      if (!numero_cuenta) {
+        setLoginBanner('Ingresa tu número de cuenta.', 'error');
+        return;
+      }
+      if (!/^\d{4}$/.test(nip)) {
+        setLoginBanner('El NIP debe tener 4 dígitos.', 'error');
+        toast('El NIP debe tener 4 dígitos.', 'err');
+        return;
+      }
       const { ok, data } = await api('/api/login', { numero_cuenta, nip });
       if (!ok) {
         setLoginBanner(data.error, 'error');
@@ -1200,9 +1264,9 @@ HTML_APP = r"""<!DOCTYPE html>
       } else {
         rec.innerHTML = recientes.map(m => `
           <tr>
-            <td><strong>${m.folio}</strong><br><span style="font-size:0.76rem; color:var(--ink-3);">${m.hora}</span></td>
+            <td><strong>${esc(m.folio)}</strong><br><span style="font-size:0.76rem; color:var(--ink-3);">${esc(m.hora)}</span></td>
             <td><span class="tx-badge ${m.tipo}">${m.tipo === 'retiro' ? '↗ Retiro' : '↙ Depósito'}</span></td>
-            <td style="color:var(--ink-2);">${m.detalle}</td>
+            <td style="color:var(--ink-2);">${esc(m.detalle)}</td>
             <td style="text-align:right;" class="tx-amt ${m.tipo}">${m.tipo === 'retiro' ? '-' : '+'}${fmt(m.monto)}</td>
           </tr>
         `).join('');
@@ -1215,12 +1279,12 @@ HTML_APP = r"""<!DOCTYPE html>
       } else {
         todos.innerHTML = filtrados.map((m, i) => `
           <tr>
-            <td><strong>${m.folio}</strong></td>
-            <td>${m.fecha} · ${m.hora}</td>
+            <td><strong>${esc(m.folio)}</strong></td>
+            <td>${esc(m.fecha)} · ${esc(m.hora)}</td>
             <td><span class="tx-badge ${m.tipo}">${m.tipo === 'retiro' ? '↗ Retiro' : '↙ Depósito'}</span></td>
-            <td style="color:var(--ink-2);">${m.detalle}</td>
+            <td style="color:var(--ink-2);">${esc(m.detalle)}</td>
             <td style="text-align:right;" class="tx-amt ${m.tipo}">${m.tipo === 'retiro' ? '-' : '+'}${fmt(m.monto)}</td>
-            <td><button class="btn-outline" style="padding:5px 10px; font-size:0.76rem;" onclick="abrirComprobantePorFolio('${m.folio}')">Ticket</button></td>
+            <td><button class="btn-outline" style="padding:5px 10px; font-size:0.76rem;" onclick="abrirComprobantePorFolio('${esc(m.folio)}')">Ver ticket</button></td>
           </tr>
         `).join('');
       }
@@ -1290,8 +1354,15 @@ HTML_APP = r"""<!DOCTYPE html>
     }
 
     function abrirUltimoComprobante() {
-      if (!sesion.datos || !sesion.datos.movimientos.length) {
-        toast('Aún no hay movimientos para generar comprobante.', 'err');
+      if (!sesion.datos) return;
+      if (!sesion.datos.movimientos.length) {
+        // Sin operaciones: se explica en pantalla (no solo con un aviso pasajero)
+        cambiarTab('resumen');
+        document.getElementById('opResTitle').textContent = '🧾 Aún no hay comprobantes';
+        document.getElementById('opResMsg').textContent = 'Realiza un retiro o un depósito y se generará tu comprobante con folio para verlo o imprimirlo.';
+        document.getElementById('dispenserVisual').classList.add('hidden');
+        document.getElementById('opResultCard').scrollIntoView({ behavior: 'smooth', block: 'center' });
+        toast('Aún no hay operaciones para generar comprobante.', 'err');
         return;
       }
       mostrarModalTicket(sesion.datos.movimientos[0]);
@@ -1304,17 +1375,18 @@ HTML_APP = r"""<!DOCTYPE html>
 
     function mostrarModalTicket(m) {
       const billetesTxt = m.billetes
-        ? Object.entries(m.billetes).sort((a,b)=>b[0]-a[0]).map(([d,c])=>`${c}×$${d}`).join(', ')
-        : 'N/A';
+        ? Object.entries(m.billetes).sort((a,b)=>b[0]-a[0]).map(([d,c])=>`${c} × $${d}`).join(' · ')
+        : 'No aplica (depósito)';
       document.getElementById('rcBody').innerHTML = `
-        <div class="rc-row"><span>Folio</span><span>${m.folio}</span></div>
-        <div class="rc-row"><span>Fecha y hora</span><span>${m.fecha} ${m.hora}</span></div>
-        <div class="rc-row"><span>Titular</span><span>${sesion.datos.titular}</span></div>
-        <div class="rc-row"><span>Cuenta</span><span>${sesion.datos.numero_cuenta}</span></div>
-        <div class="rc-row"><span>Operación</span><span>${m.tipo.toUpperCase()}</span></div>
+        <div class="rc-status">✓ OPERACIÓN EXITOSA</div>
+        <div class="rc-row"><span>Folio</span><span>${esc(m.folio)}</span></div>
+        <div class="rc-row"><span>Fecha y hora</span><span>${esc(m.fecha)} ${esc(m.hora)}</span></div>
+        <div class="rc-row"><span>Titular</span><span>${esc(sesion.datos.titular)}</span></div>
+        <div class="rc-row"><span>Cuenta</span><span>${esc(sesion.datos.numero_cuenta)}</span></div>
+        <div class="rc-row"><span>Operación</span><span>${m.tipo === 'retiro' ? 'RETIRO' : 'DEPÓSITO'}</span></div>
+        <div class="rc-row"><span>Billetes</span><span>${esc(billetesTxt)}</span></div>
         <div class="rc-row"><span>Monto</span><span>${fmt(m.monto)} MXN</span></div>
-        <div class="rc-row"><span>Billetes</span><span>${billetesTxt}</span></div>
-        <div class="rc-row"><span>Saldo resultante</span><span>${fmt(m.saldo_posterior)} MXN</span></div>
+        <div class="rc-row rc-total"><span>Saldo resultante</span><span>${fmt(m.saldo_posterior)} MXN</span></div>
       `;
       document.getElementById('modalReceipt').classList.remove('hidden');
     }
@@ -1322,6 +1394,8 @@ HTML_APP = r"""<!DOCTYPE html>
     function cerrarComprobante() {
       document.getElementById('modalReceipt').classList.add('hidden');
     }
+
+    document.addEventListener('keydown', (e) => { if (e.key === 'Escape') cerrarComprobante(); });
 
     async function cerrarSesion() {
       sesion = { cuenta: null, nip: null, datos: null };
@@ -1334,19 +1408,14 @@ HTML_APP = r"""<!DOCTYPE html>
     }
 
     async function reiniciarDemo() {
+      if (!confirm('¿Reiniciar la demo? Se restablecerán saldos, historial, límites diarios y bloqueos.')) return;
       await api('/api/reiniciar', {});
       await cerrarSesion();
       setLoginBanner('Demo restablecida: saldos, límites diarios y bloqueos reiniciados.', 'ok');
       toast('Demo reiniciada correctamente', 'ok');
     }
 
-    async function cargarDocumentacion() {
-      const { ok, data } = await api('/api/documentacion');
-      if (ok) document.getElementById('docBox').textContent = data.contenido;
-    }
-
     cargarCuentasDemo();
-    cargarDocumentacion();
   </script>
 </body>
 </html>
@@ -1368,13 +1437,26 @@ class ManejadorCajero(BaseHTTPRequestHandler):
         self.wfile.write(cuerpo)
 
     def _leer_json(self) -> Dict[str, Any]:
-        largo = int(self.headers.get("Content-Length", "0"))
+        """Lee el cuerpo JSON; lanza ValueError si no es un objeto JSON válido."""
+        try:
+            largo = int(self.headers.get("Content-Length", "0"))
+        except ValueError:
+            raise ValueError("Encabezado Content-Length inválido.") from None
         if largo <= 0:
             return {}
-        return json.loads(self.rfile.read(largo).decode("utf-8"))
+        if largo > 10_000:
+            raise ValueError("Solicitud demasiado grande.")
+        try:
+            body = json.loads(self.rfile.read(largo).decode("utf-8"))
+        except (json.JSONDecodeError, UnicodeDecodeError):
+            raise ValueError("JSON inválido.") from None
+        if not isinstance(body, dict):
+            raise ValueError("El cuerpo de la solicitud debe ser un objeto JSON.")
+        return body
 
     def do_GET(self) -> None:
-        if self.path in ("/", "/index.html"):
+        ruta = self.path.split("?", 1)[0]
+        if ruta in ("/", "/index.html"):
             cuerpo = HTML_APP.encode("utf-8")
             self.send_response(HTTPStatus.OK)
             self.send_header("Content-Type", "text/html; charset=utf-8")
@@ -1383,106 +1465,108 @@ class ManejadorCajero(BaseHTTPRequestHandler):
             self.wfile.write(cuerpo)
             return
 
-        if self.path == "/api/cuentas":
-            with _LOCK:
-                self._enviar_json(HTTPStatus.OK, {"cuentas": _resumen_cuentas()})
+        if ruta == "/health":
+            self._enviar_json(HTTPStatus.OK, {"ok": True})
             return
 
-        if self.path == "/api/documentacion":
-            self._enviar_json(HTTPStatus.OK, {"contenido": _leer_documentacion()})
+        if ruta == "/api/cuentas":
+            with _LOCK:
+                self._enviar_json(HTTPStatus.OK, {"cuentas": _resumen_cuentas()})
             return
 
         self._enviar_json(HTTPStatus.NOT_FOUND, {"error": "Ruta no encontrada."})
 
     def do_POST(self) -> None:
-        global _CAJERO, _FOLIOS
         try:
             body = self._leer_json()
-        except json.JSONDecodeError:
-            self._enviar_json(HTTPStatus.BAD_REQUEST, {"error": "JSON inválido."})
+        except ValueError as exc:
+            self._enviar_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
             return
 
-        with _LOCK:
-            if self.path == "/api/reiniciar":
-                _CAJERO = _nuevo_cajero()
-                _FOLIOS = {}
-                self._enviar_json(HTTPStatus.OK, {"ok": True, "cuentas": _resumen_cuentas()})
-                return
+        try:
+            with _LOCK:
+                self._despachar_post(self.path.split("?", 1)[0], body)
+        except Exception:  # noqa: BLE001 - la API nunca debe cerrar la conexión sin responder
+            self._enviar_json(
+                HTTPStatus.INTERNAL_SERVER_ERROR,
+                {"error": "Error interno del cajero. Intenta de nuevo."},
+            )
 
-            if self.path == "/api/login":
-                num = str(body.get("numero_cuenta", "")).strip()
-                nip = str(body.get("nip", "")).strip()
-                if num not in _CAJERO.cuentas:
-                    self._enviar_json(HTTPStatus.NOT_FOUND, {"error": f"La cuenta «{num}» no existe en NOVA BANCO."})
-                    return
-                cta = _CAJERO.cuentas[num]
-                try:
-                    cta.verificar_nip(nip)
-                except (PinInvalidoError, CuentaBloqueadaError) as exc:
-                    self._enviar_json(HTTPStatus.UNAUTHORIZED, {"error": str(exc)})
-                    return
-                self._enviar_json(HTTPStatus.OK, {"cuenta": _estado_cuenta(num)})
-                return
+    def _despachar_post(self, ruta: str, body: Dict[str, Any]) -> None:
+        global _CAJERO, _FOLIOS
 
-            if self.path == "/api/retirar":
-                num = str(body.get("numero_cuenta", "")).strip()
-                nip = str(body.get("nip", "")).strip()
-                try:
-                    monto = float(body.get("monto", 0))
-                    billetes = _CAJERO.retirar_efectivo(num, nip, monto, fecha_operacion=date.today())
-                except (CajeroError, ValueError, KeyError) as exc:
-                    self._enviar_json(HTTPStatus.UNPROCESSABLE_ENTITY, {"error": str(exc)})
-                    return
-                idx = len(_CAJERO.transacciones) - 1
-                folio = _generar_folio()
-                _FOLIOS[idx] = {
-                    "folio": folio,
-                    "hora": datetime.now().strftime("%H:%M:%S"),
-                    "billetes": {str(k): v for k, v in billetes.items()},
-                    "saldo_posterior": _CAJERO.cuentas[num].saldo,
-                }
-                self._enviar_json(
-                    HTTPStatus.OK,
-                    {
-                        "folio": folio,
-                        "billetes": {str(k): v for k, v in billetes.items()},
-                        "cuenta": _estado_cuenta(num),
-                    },
-                )
-                return
+        if ruta == "/api/reiniciar":
+            _CAJERO = _nuevo_cajero()
+            _FOLIOS = {}
+            self._enviar_json(HTTPStatus.OK, {"ok": True, "cuentas": _resumen_cuentas()})
+            return
 
-            if self.path == "/api/depositar":
-                num = str(body.get("numero_cuenta", "")).strip()
-                try:
-                    monto = float(body.get("monto", 0))
-                    nuevo_saldo = _CAJERO.depositar_efectivo(num, monto, fecha_operacion=date.today())
-                except (CajeroError, ValueError, KeyError) as exc:
-                    self._enviar_json(HTTPStatus.UNPROCESSABLE_ENTITY, {"error": str(exc)})
-                    return
-                idx = len(_CAJERO.transacciones) - 1
-                folio = _generar_folio()
-                _FOLIOS[idx] = {
-                    "folio": folio,
-                    "hora": datetime.now().strftime("%H:%M:%S"),
-                    "billetes": None,
-                    "saldo_posterior": nuevo_saldo,
-                }
-                self._enviar_json(
-                    HTTPStatus.OK,
-                    {
-                        "folio": folio,
-                        "cuenta": _estado_cuenta(num),
-                    },
-                )
+        num = str(body.get("numero_cuenta", "")).strip()
+
+        if ruta == "/api/login":
+            nip = str(body.get("nip", "")).strip()
+            if num not in _CAJERO.cuentas:
+                self._enviar_json(HTTPStatus.NOT_FOUND, {"error": f"La cuenta «{num}» no existe en NOVA BANCO."})
                 return
+            if not (nip.isascii() and nip.isdigit() and len(nip) == 4):
+                self._enviar_json(HTTPStatus.BAD_REQUEST, {"error": "El NIP debe tener 4 dígitos."})
+                return
+            try:
+                _CAJERO.cuentas[num].verificar_nip(nip)
+            except (PinInvalidoError, CuentaBloqueadaError) as exc:
+                self._enviar_json(HTTPStatus.UNAUTHORIZED, {"error": str(exc)})
+                return
+            self._enviar_json(HTTPStatus.OK, {"cuenta": _estado_cuenta(num)})
+            return
+
+        if ruta == "/api/retirar":
+            nip = str(body.get("nip", "")).strip()
+            try:
+                monto = _parsear_monto(body.get("monto"))
+                billetes = _CAJERO.retirar_efectivo(num, nip, monto, fecha_operacion=date.today())
+            except (CajeroError, ValueError, KeyError) as exc:
+                self._enviar_json(HTTPStatus.UNPROCESSABLE_ENTITY, {"error": _mensaje_error(exc)})
+                return
+            idx = len(_CAJERO.transacciones) - 1
+            folio = _generar_folio()
+            billetes_txt = {str(k): v for k, v in billetes.items()}
+            _FOLIOS[idx] = {
+                "folio": folio,
+                "hora": datetime.now().strftime("%H:%M:%S"),
+                "billetes": billetes_txt,
+                "saldo_posterior": _CAJERO.cuentas[num].saldo,
+            }
+            self._enviar_json(
+                HTTPStatus.OK,
+                {"folio": folio, "billetes": billetes_txt, "cuenta": _estado_cuenta(num)},
+            )
+            return
+
+        if ruta == "/api/depositar":
+            try:
+                monto = _parsear_monto(body.get("monto"))
+                nuevo_saldo = _CAJERO.depositar_efectivo(num, monto, fecha_operacion=date.today())
+            except (CajeroError, ValueError, KeyError) as exc:
+                self._enviar_json(HTTPStatus.UNPROCESSABLE_ENTITY, {"error": _mensaje_error(exc)})
+                return
+            idx = len(_CAJERO.transacciones) - 1
+            folio = _generar_folio()
+            _FOLIOS[idx] = {
+                "folio": folio,
+                "hora": datetime.now().strftime("%H:%M:%S"),
+                "billetes": None,
+                "saldo_posterior": nuevo_saldo,
+            }
+            self._enviar_json(HTTPStatus.OK, {"folio": folio, "cuenta": _estado_cuenta(num)})
+            return
 
         self._enviar_json(HTTPStatus.NOT_FOUND, {"error": "Ruta no encontrada."})
 
 
 def iniciar_servidor(puerto: int = 8000) -> None:
-    host = "127.0.0.1"
+    host = os.environ.get("HOST", "0.0.0.0")
     servidor = ThreadingHTTPServer((host, puerto), ManejadorCajero)
-    print(f"NOVA BANCO (Web) corriendo en http://localhost:{puerto}")
+    print(f"NOVA BANCO (Web) corriendo en http://{host}:{puerto}")
     print("Presiona Ctrl+C para detener el servidor.")
     try:
         servidor.serve_forever()

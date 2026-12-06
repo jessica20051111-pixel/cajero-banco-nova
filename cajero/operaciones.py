@@ -1,6 +1,6 @@
 """Lógica operativa del cajero automático: retiros, depósitos y límites diarios."""
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import date
 from typing import Dict, List, Optional
 from .cuenta import Cuenta, EstadoCuenta
@@ -33,7 +33,7 @@ class CajeroAutomatico:
     MONTO_MINIMO_DEPOSITO: float = 50.0
     MONTO_MAXIMO_DEPOSITO: float = 10000.0
 
-    DENOMINACIONES_DISPONIBLES: List[int] = field(default_factory=lambda: [500, 200, 100])
+    DENOMINACIONES_DISPONIBLES: tuple[int, ...] = (500, 200, 100)
 
     def __init__(self, saldo_cajero: float = 100000.0) -> None:
         self.saldo_cajero: float = saldo_cajero
@@ -60,7 +60,7 @@ class CajeroAutomatico:
 
         desglose: Dict[int, int] = {}
         restante = monto
-        for billete in [500, 200, 100]:
+        for billete in self.DENOMINACIONES_DISPONIBLES:
             cantidad = restante // billete
             if cantidad > 0:
                 desglose[billete] = cantidad
@@ -82,27 +82,27 @@ class CajeroAutomatico:
         cuenta = self.cuentas[numero_cuenta]
         hoy = fecha_operacion or date.today()
 
-        # Validación 1: NIP y estado de la cuenta (RN-05)
+        # Validación 1: NIP, bloqueo y cuenta bloqueada (RN-06, RN-07, RN-10)
         cuenta.verificar_nip(nip)
 
-        # Validación 2: Denominación mínima y múltiplos (RN-01)
+        # Validación 2: Monto mínimo y múltiplos de 100 (RN-01, RN-02)
         if monto < self.MONTO_MINIMO_RETIRO:
             raise MontoInvalidoError(
                 f"El monto mínimo de retiro es de ${self.MONTO_MINIMO_RETIRO:.2f} pesos."
             )
 
-        if int(monto) != monto or int(monto) % self.MULTIPLO_RETIRO != 0:
+        if monto != monto // 1 or monto % self.MULTIPLO_RETIRO != 0:  # rechaza decimales, NaN e inf
             raise MontoInvalidoError(
                 f"Solo se permiten retiros en múltiplos de ${self.MULTIPLO_RETIRO} pesos."
             )
 
-        # Validación 3: Límite por operación individual (RN-04)
+        # Validación 3: Límite por operación individual (RN-03)
         if monto > self.MONTO_MAXIMO_TRANSACCION_RETIRO:
             raise LimiteOperacionExcedidoError(
                 f"El monto supera el límite por transacción de ${self.MONTO_MAXIMO_TRANSACCION_RETIRO:.2f}."
             )
 
-        # Validación 4: Límite diario acumulado (RN-02)
+        # Validación 4: Límite diario acumulado (RN-04)
         acumulado_hoy = self.obtener_total_retirado_hoy(numero_cuenta, hoy)
         if acumulado_hoy + monto > self.LIMITE_DIARIO_RETIRO:
             disponible_hoy = self.LIMITE_DIARIO_RETIRO - acumulado_hoy
@@ -115,7 +115,7 @@ class CajeroAutomatico:
         if monto > self.saldo_cajero:
             raise MontoInvalidoError("El cajero no cuenta con suficiente efectivo para esta operación.")
 
-        # Validación 6: Saldo suficiente en la cuenta (RN-03)
+        # Validación 6: Saldo suficiente en la cuenta, sin sobregiro (RN-05)
         cuenta.descontar_saldo(monto)
 
         # Descontar del efectivo físico del cajero y registrar
@@ -142,7 +142,7 @@ class CajeroAutomatico:
         monto: float,
         fecha_operacion: Optional[date] = None,
     ) -> float:
-        """Permite depositar efectivo a una cuenta (RN-06)."""
+        """Permite depositar efectivo a una cuenta activa (RN-08, RN-09, RN-10)."""
         if numero_cuenta not in self.cuentas:
             raise KeyError(f"La cuenta {numero_cuenta} no existe.")
 
@@ -197,4 +197,14 @@ def calcular_auditoria_legada(registros: List[RegistroTransaccion]) -> float:
         except Exception:
             pass
     return total
+
+
+def generar_resumen_texto(registros: List[RegistroTransaccion]) -> str:
+    """Genera un resumen en texto de los movimientos (defecto de optimización sembrado)."""
+    resumen = ""
+    for i in range(len(registros)):
+        tx = registros[i]
+        resumen += f"{tx.fecha} | {tx.tipo} | ${tx.monto:.2f}\n"
+    return resumen
+
 
