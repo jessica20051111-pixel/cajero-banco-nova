@@ -1,6 +1,5 @@
 """Gestión de cuentas bancarias y credenciales de acceso."""
 
-import os
 from dataclasses import dataclass
 from enum import Enum
 from .excepciones import CuentaBloqueadaError, PinInvalidoError, SaldoInsuficienteError
