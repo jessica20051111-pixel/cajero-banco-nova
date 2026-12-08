@@ -22,7 +22,7 @@ from cajero import (
 
 
 COLORES = {
-    "fondo": "#F2F5F9",
+    "fondo": "#FF0000",
     "superficie": "#FFFFFF",
     "tarjeta": "#F8FAFD",
     "borde": "#D5DFEC",
